@@ -94,13 +94,14 @@ inline float decode(int k, int c, const Profile& cal) {
     return (c - cal.zero[k]) * (k < 3 ? tick : -tick);
 }
 inline bool pose(Ray goal, float* q) {
-    // Preserve the entry pose. Share pitch with J2/J3 and reduce wrist
-    // roll at the lower corners, keeping the same XYZ and joint reserves.
-    const float dp = goal.pitch - .30f, up = fminf(1.f, fmaxf(0.f, dp / .19f));
-    const float y = goal.yaw / (35.f * rad);
-    const float b = -.687f + (dp > 0 ? .315f : .42f) * dp;
-    const float h = .85f - (dp > 0 ? .771f : .70f) * dp + .004f * y * y * up;
-    const float d = -goal.yaw * (.18f + .034f * up);
+    // Smooth positive part with u(0)=0: retain the exact entry ray. At high
+    // pitch extend the elbow, instead of pushing J5 against its cable stop.
+    // At low pitch the shoulder moves back to keep the camera off the base.
+    const float dp = goal.pitch - .30f;
+    const float up = .5f * (dp + sqrtf(dp * dp + .0016f) - .04f);
+    const float b = -.687f + .20f * dp + .91f * up;
+    const float h = .85f + .13f * dp - 1.12f * up;
+    const float d = -.135f * goal.yaw;
     const float A = cosf(h), B = sinf(h) * cosf(d);
     const float e = atan2f(B, A) + asinf(sinf(goal.pitch) / hypotf(A, B));
     const float u = A * cosf(d) * cosf(e) + sinf(h) * sinf(e);
@@ -113,7 +114,7 @@ inline bool pose(Ray goal, float* q) {
         if (!(margin(k, q[k]) >= reserve)) return false;
     return true;
 }
-constexpr float yawLimit = 35.f, pitchLimit = 11.f;
+constexpr float yawLimit = 35.f, pitchLimit = 28.f;
 constexpr float yawSpeed = 25.f, pitchSpeed = 16.f;
 constexpr float yawStep = 2.0f, pitchStep = 1.4f;
 constexpr int deltaCounts[5] = {8, 5, 6, 4, 6};
@@ -206,7 +207,7 @@ inline bool continuous(const Target& a, const Target& b, const int fb[5], bool* 
 inline bool envelope(const float p[3], const float r[9]) {
     // Bound the entire planned path, including the inward transfer and the
     // quantized endpoint. FK does not prove clearance to external objects.
-    return p[0] >= .015f && p[0] <= .055f && fabsf(p[1]) <= .032f && p[2] >= .190f && p[2] <= .234f &&
+    return p[0] >= .015f && p[0] <= .055f && fabsf(p[1]) <= .032f && p[2] >= .190f && p[2] <= .270f &&
            fabsf(atan2f(r[7], r[8])) <= 6.f * rad;
 }
 inline void toSolver(const float gaze[5], float q[5]) {
@@ -266,6 +267,7 @@ inline bool makeTarget(const Target& previous, Point requested, const int fb[5],
     const auto actual = from_encoders(next.wire, cal);
     if (!(fabsf(actual.yaw - goal.yaw) < .012f && fabsf(actual.pitch - goal.pitch) < .018f))
         return false;
+    if (!(fabsf(sinf(quantized[2])) >= .50f)) return false;  // Elbow singularity guard.
     toSolver(quantized, q);
     float pq[3], rq[9];
     rig_arm_fk(q, pq, rq);
@@ -275,6 +277,6 @@ inline bool makeTarget(const Target& previous, Point requested, const int fb[5],
     // Gravitational direction in tool coordinates is the third row of R.
     const float dot = rq[6] * sinf(homePitch) + rq[8] * cosf(homePitch);
     next.tilt = acosf(clip(dot, 1.f)) / rad;
-    return next.tilt >= 0 && next.tilt <= 13.f;
+    return next.tilt >= 0 && next.tilt <= pitchLimit + 2.f;
 }
 }  // namespace arm_face

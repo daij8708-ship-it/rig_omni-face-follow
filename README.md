@@ -1,6 +1,10 @@
 # RIG-Arm · 纯板端人脸跟随
 
-**3.8.2-face.1** 基于陆吾智能 [LuwuDynamics/rig_arm 3.8.2](https://github.com/LuwuDynamics/rig_arm/tree/40b5d0337e72e301a8fe4a16eb2292a5a5dc30dd)。完成原厂标定和 BluFi 配网后，唤醒语音说 **“看着我”** 开始跟随，说 **“别跟了”** 平滑回到交流起姿。
+**3.8.2-face.2** 基于陆吾智能 [LuwuDynamics/rig_arm 3.8.2](https://github.com/LuwuDynamics/rig_arm/tree/40b5d0337e72e301a8fe4a16eb2292a5a5dc30dd)。完成原厂标定和 BluFi 配网后，唤醒语音说 **“看着我”** 开始跟随，说 **“别跟了”** 平滑回到交流起姿。
+
+本版将跟随俯仰范围从 **±11° 扩展到 ±28°**，水平范围保持 **±35°**。肩、肘和腕共同完成抬头与低头，仍按 50 Hz 规划轨迹。首次使用请先留足机头上方空间和线束余量。[查看几何设计与离线验证](README_FACE_FOLLOW.md#俯仰范围与机械净空)。
+
+原厂代码与署名保留，沿用 [Apache License 2.0](LICENSE)。
 
 [中文使用与安全指南](README_FACE_FOLLOW.md) · [构建与复验](README_FACE_FOLLOW.md#构建与复验) · [原厂项目介绍](#rig-omni)
 

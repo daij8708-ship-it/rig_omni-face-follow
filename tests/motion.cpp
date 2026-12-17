@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <array>
 #include <algorithm>
+#include <iterator>
 #include <vector>
 using namespace arm_face;
 #define CHECK(x)                                                 \
@@ -27,10 +28,26 @@ constexpr int16_t tip[3] = {15000, 0, 0};
 constexpr int16_t shock[3] = {30000, 30000, -20000};
 constexpr int16_t spin[3] = {8000, 0, 0};
 
-void geometry() {
+void savePose(FILE* file, const Target& t) {
+    if (!file) return;
+    float q[5];
+    for (int k = 0; k < 5; ++k) q[k] = decode(k, t.wire[k], t.sessionZero);
+    float solver[5], xyz[3], rotation[9];
+    toSolver(q, solver);
+    rig_arm_fk(solver, xyz, rotation);
+    // In tool coordinates gravity is the negative third row of the FK rotation.
+    const float row[8] = {q[0], q[1], q[2], q[3], q[4], -rotation[6], -rotation[7], -rotation[8]};
+    CHECK(std::fwrite(row, sizeof(row), 1, file) == 1);
+}
+void geometry(int samplesPerDegree, FILE* poses = nullptr) {
+    static_assert(yawLimit == 35.f && pitchLimit == 28.f);
+    const int ny = int(samplesPerDegree * yawLimit), np = int(samplesPerDegree * pitchLimit);
+    static_assert(std::size(profiles) == 3);
     int count = 0;
-    float worst = 0;
+    float worst = 0, wristMargin = 10.f, minElbow = 10.f;
+    std::array<int, 5> maxDifference{};
     for (const auto& profile : profiles) {
+        std::vector<Target> previousYaw(2 * np + 1);
         CHECK(profile.valid());
         RigArmIK ik{};
         rig_arm_ik_init(&ik, .05f);
@@ -38,6 +55,7 @@ void geometry() {
         CHECK(rig_arm_ik_solve(&ik, .035f, -.01f, .2f, 0, -.3f, 0, .65f, q, nullptr, nullptr));
         Path path;
         CHECK(path.build(profile));
+        for (const auto& target : path.row) savePose(poses, target);
         for (int k = 0; k < 5; ++k) {
             CHECK(profile.encoder(k, q[k]) == profile.neutral(k));
             CHECK(profile.neutral(k) == path.row[0].wire[k]);
@@ -47,9 +65,9 @@ void geometry() {
                 CHECK(near(cur.wire[k], path.row[j - 1].wire[k], deltaCounts[k]));
             }
         }
-        for (int iy = -70; iy <= 70; ++iy)
-            for (int ip = -22; ip <= 22; ++ip) {
-                Point p{iy * .5f, ip * .5f};
+        for (int iy = -ny; iy <= ny; ++iy)
+            for (int ip = -np; ip <= np; ++ip) {
+                Point p{float(iy) / samplesPerDegree, float(ip) / samplesPerDegree};
                 Target prior = path.row[entrySteps], out{};
                 prior.pos = p;
                 float joints[5];
@@ -57,20 +75,41 @@ void geometry() {
                 for (int i = 0; i < 5; ++i)
                     prior.wire[i] = profile.encoder(i, joints[i] * (i < 3 ? 1.f : -1.f) / rad);
                 CHECK(makeTarget(prior, p, prior.wire, out));
+                savePose(poses, out);
+                const auto index = ip + np;
+                if (iy != -ny) CHECK(continuous(previousYaw[index], out, previousYaw[index].wire));
+                if (ip != -np)
+                    CHECK(continuous(previousYaw[index - 1], out, previousYaw[index - 1].wire));
+                for (int k = 0; k < 5; ++k) {
+                    if (iy != -ny)
+                        maxDifference[k] = std::max(maxDifference[k],
+                                                    abs(previousYaw[index].wire[k] - out.wire[k]));
+                    if (ip != -np)
+                        maxDifference[k] = std::max(
+                            maxDifference[k], abs(previousYaw[index - 1].wire[k] - out.wire[k]));
+                }
+                previousYaw[index] = out;
+                wristMargin = fminf(wristMargin, margin(4, decode(4, out.wire[4], profile)));
+                minElbow = fminf(minElbow, fabsf(decode(2, out.wire[2], profile)));
                 const auto ray = from_encoders(out.wire, profile);
                 worst = fmaxf(worst, fmaxf(fabsf(ray.yaw / rad - p.yaw),
                                            fabsf((ray.pitch - homePitch) / rad - p.pitch)));
                 for (int k = 0; k < 5; ++k) {
                     CHECK(out.wire[k] >= 1 && out.wire[k] <= 1023);
                     CHECK(jointRange(k, out.wire[k], profile));
-                    CHECK(margin(k, decode(k, out.wire[k], profile)) >= reserve + tolerance[k] * tick);
+                    CHECK(margin(k, decode(k, out.wire[k], profile)) >=
+                          reserve + tolerance[k] * tick);
                 }
                 ++count;
             }
         const auto& start = path.row[entrySteps];
         Target bad{};
+        for (const float sign : {-1.f, 1.f}) {
+            CHECK(!inside({sign * 35.01f, 0}));
+            CHECK(!inside({0, sign * 28.01f}));
+        }
         CHECK(!makeTarget(start, {36, 0}, start.wire, bad));
-        CHECK(!makeTarget(start, {0, -11.01f}, start.wire, bad));
+        CHECK(!makeTarget(start, {0, -28.01f}, start.wire, bad));
         CHECK(!makeTarget(start, {NAN, 0}, start.wire, bad));
         CHECK(!makeTarget(start, {3, 0}, start.wire, bad));
         for (int k = 0; k < 5; ++k) {
@@ -86,11 +125,17 @@ void geometry() {
     uint32_t erased[5] = {0xffffffffu, 540, 520, 645, 460};
     int zero[5];
     CHECK(!decodeFlash(erased, zero) && !Profile{}.valid());
-    CHECK(count == 19035);
+    CHECK(count == 3 * (2 * ny + 1) * (2 * np + 1));
+    CHECK(wristMargin > 5.f * rad && minElbow > 30.f * rad && worst < .55f);
     std::printf(
-        "PASS %d FK/IK grid points (3 calibrations, 0.5 deg), ten-step entry, peak quantized gaze error "
-        "%.4f deg\n",
-        count, worst);
+        "PASS adjacent yaw/pitch grid max counts %d/%d/%d/%d/%d, J5 margin %.4f deg, elbow >=%.4f "
+        "deg\n",
+        maxDifference[0], maxDifference[1], maxDifference[2], maxDifference[3], maxDifference[4],
+        wristMargin / rad, minElbow / rad);
+    std::printf(
+        "PASS %d FK/IK grid points (3 calibrations, %.1f deg), ten-step entry, peak quantized gaze "
+        "error %.4f deg\n",
+        count, 1.0 / samplesPerDegree, worst);
 }
 
 void visionSelection() {
@@ -498,7 +543,7 @@ void limitsAndRaces() {
         for (int dir : {1, -1, 1, 0}) {
             const float goal = dir * bound[axis];
             const float side = goal > g.pos ? 1.f : -1.f;
-            for (int i = 0; i < 230; ++i) {
+            for (int i = 0; i < 280; ++i) {
                 const auto before = g;
                 g.step(goal, .020f, axis);
                 CHECK(fabsf(g.acc - before.acc) <= .020f * jerk[axis] + .001f);
@@ -513,6 +558,102 @@ void limitsAndRaces() {
         "PASS concurrent stop at the last automatic return step, bidirectional rate/acceleration/jerk "
         "and overshoot bounds");
 }
+void fullExcursions() {
+    int ticks = 0, returns = 0;
+    float overshoot = 0;
+    for (const auto& profile : profiles) {
+        Path p;
+        CHECK(p.build(profile));
+        for (int side : {-1, 1}) {
+            Target held = p.row[entrySteps];
+            Governor planner[2]{};
+            for (int direction : {1, -1, 1}) {
+                const float y = direction * yawLimit, v = side * direction * pitchLimit;
+                for (int i = 0; i < 280; ++i) {
+                    planner[0].step(y, .020f, 0);
+                    planner[1].step(v, .020f, 1);
+                    const Point pos{planner[0].pos, planner[1].pos};
+                    overshoot = fmaxf(overshoot, fmaxf(direction * (pos.yaw - y),
+                                                       side * direction * (pos.pitch - v)));
+                    Target next{};
+                    CHECK(makeTarget(held, pos, held.wire, next));
+                    held = next;
+                    ++ticks;
+                }
+                CHECK(fabsf(held.pos.pitch - v) < .001f && fabsf(held.pos.yaw - y) < .001f);
+                // Check a stop from this corner on a copy. The planner itself keeps
+                // its velocity and position history for the next full reversal.
+                Return home;
+                int64_t now = 1000000, last = now;
+                home.begin(now);
+                auto origin = held;
+                for (int i = 0; i < 240 && home.active(); ++i) {
+                    now += controlUs;
+                    Feedback g{};
+                    g.paired = true;
+                    g.earliest = g.latest = g.imu = now;
+                    for (int k = 0; k < 5; ++k) g.fb[k] = origin.wire[k];
+                    Target next{};
+                    auto result = home.plan(now, true, g, origin, last, p, next);
+                    CHECK(result != Return::Fault);
+                    if (result == Return::Move) {
+                        for (int k = 0; k < 5; ++k)
+                            CHECK(near(next.wire[k], origin.wire[k], deltaCounts[k]));
+                        last = now;
+                    }
+                    if (result == Return::Release) {
+                        CHECK(sameWire(origin, p.row[0]));
+                        ++returns;
+                        break;
+                    }
+                    origin = next;
+                }
+            }
+        }
+    }
+    CHECK(ticks == 5040 && overshoot < .001f && returns == 18);
+    std::printf(
+        "PASS full +/-35 x +/-28 deg bidirectional 50 Hz: %d cycles, %d corner returns, max "
+        "overshoot %.6f deg\n",
+        ticks, returns, overshoot);
+}
+
+// Unlike the direct planner sweep, this drives the Kalman loop with delayed
+// camera observations. Keep successive faces in the camera field of view.
+void wideTracking() {
+    int runs = 0;
+    int64_t longest = 0;
+    for (const auto& profile : profiles) {
+        for (int side : {-1, 1}) {
+            Plant s(profile);
+            s.acquire();
+            for (int direction : {1, -1}) {
+                const Point start = s.goal;
+                const Point goal{direction * yawLimit, side * direction * pitchLimit};
+                for (int i = 1; i <= 350; ++i) {
+                    const float t = float(i) / 350;
+                    s.goal = {start.yaw + t * (goal.yaw - start.yaw),
+                              start.pitch + t * (goal.pitch - start.pitch)};
+                    s.run(20);
+                }
+                s.run(2600);
+                CHECK(s.c.phase == Phase::Tracking && s.c.held.ready());
+                CHECK(fabsf(s.c.held.pos.pitch - goal.pitch) < 1.7f);
+                CHECK(fabsf(s.c.held.pos.yaw - goal.yaw) < 1.7f);
+                ++runs;
+            }
+            s.stop = s.closed = true;
+            const auto since = s.now;
+            for (int i = 0; i < 2450 && s.c.phase != Phase::Off; ++i) s.run(2);
+            CHECK(s.c.phase == Phase::Off && sameWire(s.c.held, s.c.path.row[0]));
+            longest = std::max(longest, s.now - since);
+        }
+    }
+    CHECK(runs == 12 && longest <= 4850000);
+    std::printf("PASS delayed camera and Kalman: %d wide tracking ramps, 6 stops, "
+                "longest return %.0f ms\n", runs, .001 * longest);
+}
+
 void emergencies() {
     for (int which = 0; which < 8; ++which) {
         Plant s(profiles[1]);
@@ -564,8 +705,17 @@ void emergencies() {
 }
 }  // namespace
 
-int main() {
-    geometry();
+int main(int argc, char** argv) {
+    CHECK(argc == 1 || (argc == 2 && !std::strcmp(argv[1], "--dump-poses")));
+    if (argc == 2) {
+        FILE* poses = std::fopen("poses.dat", "wb");
+        CHECK(poses);
+        geometry(2, poses);
+        CHECK(std::fclose(poses) == 0);
+        return 0;
+    }
+    geometry(2);   // Full half-degree increments and adjacent command deltas.
+    geometry(10);  // Also check quantization between the coarser samples.
     visionSelection();
     ownership();
     guards();
@@ -574,5 +724,7 @@ int main() {
     partialStops();
     loaded();
     limitsAndRaces();
+    fullExcursions();
+    wideTracking();
     emergencies();
 }
