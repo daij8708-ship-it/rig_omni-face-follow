@@ -11,7 +11,16 @@
 
 ### 快速构建与烧录
 
-在本仓库根目录激活 **ESP-IDF 5.5.3** 的 ESP32-S3 环境。只构建请运行 `python tools/build_arm_follow.py`。下方一行命令会先构建并校验，再写入应用并复位。请先确认设备为 16 MiB RIG-Arm、[分区表](partitions/16m.csv)和资源匹配、当前从 `ota_0` 启动，将串口替换为自己的设备。Windows 用户见[详细步骤](README_FACE_FOLLOW.md#构建与复验)。
+获取本增强版源码。Windows 上建议在靠近盘符根目录的位置克隆，避免构建命令过长。
+
+```sh
+git clone --config core.autocrlf=false https://github.com/daij8708-ship-it/rig_omni-face-follow.git arm
+cd arm
+```
+
+激活 **ESP-IDF 5.5.3** 的 ESP32-S3 环境。只构建请运行 `python tools/build_arm_follow.py`。Windows 用户见 [PowerShell 步骤](README_FACE_FOLLOW.md#构建与复验)。
+
+下面的 Bash 命令会先构建并校验，再写入应用并复位。请先确认设备为 16 MiB RIG-Arm、[分区表](partitions/16m.csv)和资源匹配、当前从 `ota_0` 启动，并将串口替换为自己的设备。
 
 ```bash
 python tools/build_arm_follow.py && python tools/check_face_follow.py && ESPPORT=/dev/ttyUSB0 cmake --build build --target app-flash

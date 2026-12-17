@@ -62,7 +62,9 @@ python tools/check_face_follow.py
 python tools/check_release_tree.py
 ```
 
-Windows 下，若检出路径包含中文或空格，在激活 IDF 环境的 PowerShell 中可将上面步骤替换成下面这段。先确认 X 盘空闲。脚本保持映射盘路径，避免部分工具把绝对目录转换为本机代码页。
+**Windows 请优先选择较短的实际目录。** 若 Ninja 报 `CreateProcess` 或 `is the command line too long?`，请按[首页的克隆步骤](README.md#快速构建与烧录)将代码检出到盘符根目录附近，再从干净目录构建。组件管理器会把部分映射路径展开为实际路径，单独使用 `subst` 无法解决所有长路径问题。
+
+若检出路径包含中文或空格，在激活 IDF 环境的 PowerShell 中可将上面步骤替换成下面这段。先确认 X 盘空闲。脚本保持映射盘路径，避免部分工具把绝对目录转换为本机代码页。
 
 ```powershell
 if (Get-PSDrive X -ErrorAction SilentlyContinue) { throw "X is occupied" }
